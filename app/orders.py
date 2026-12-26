@@ -32,6 +32,10 @@ def create(actor, body, key):
     if not key or not key.strip() or len(key) > 200:
         raise APIError(400, "IDEMPOTENCY_KEY_REQUIRED", "Provide a nonempty Idempotency-Key (max 200 characters)")
     digest = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+    if db.postgres and (body.dropoff or None not in (actor["lat"],actor["lng"])):
+        from . import pg_actions
+        row,created=pg_actions.create(actor,body,key,digest)
+        return public(row),created
     with db.tx(write=True) as c:
         existing = c.one("SELECT * FROM orders WHERE customer_id=? AND idem_key=?", (actor["id"], key))
         if not existing:
@@ -57,6 +61,12 @@ def create(actor, body, key):
         return public(existing), created
 
 def update(actor, order_id, desired):
+    if db.postgres and desired in NEXT.values():
+        from . import pg_actions
+        previous=next(k for k,v in NEXT.items() if v==desired)
+        row=pg_actions.transition(actor,order_id,desired,previous)
+        if row:
+            return public(row)
     with db.tx(write=True) as c:
         order = get_order(c, order_id, lock=True)
         authorize(order, actor)

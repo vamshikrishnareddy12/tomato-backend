@@ -79,6 +79,8 @@ class DB:
             if self.postgres:
                 from .pg_dispatch import install
                 install(c, config.POSTGIS_ENABLED)
+                from . import pg_actions
+                pg_actions.install(c)
 
     def close(self):
         if self.pool:

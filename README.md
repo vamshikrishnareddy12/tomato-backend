@@ -4,6 +4,8 @@ A modular Python/FastAPI delivery backend built for the Round 2 brief. PostgreSQ
 
 ## 1. Run locally (Windows PowerShell)
 
+Use Python 3.11+ for the simulator. Python 3.12 is recommended.
+
 Open a terminal in the extracted project folder:
 
 ```powershell
@@ -154,18 +156,17 @@ Tests use isolated SQLite by default. To verify PostgreSQL transactions and real
 - **What is grounded AI?** It cannot guess the status. Tool calls check authorization and return data actually stored in the database. Response is deterministic after the tool call.
 - **What are the tradeoffs?** Free hosting cold starts, polling SSE, approximate ETA, no route-optimized batching, no real payment refunds, no distributed infrastructure benchmark. For the evaluation, prioritize correctness of mandatory endpoints.
 
-## 8. Development verification
 
-Observed local tests on December 25, 2026:
-- SQLite integration suite: 5 tests passed (including SSE updates, race acceptance, timeout/offline, payment replay and a mocked Gemini function call).
-- PostgreSQL 16 integration suite: 5 tests passed using actual row locks, with POSTGIS_ENABLED=false because the local test server did not include PostGIS.
-- SQLite HTTP simulator: 200 orders, 100 riders, all delivered in 16.66 seconds, no observed double assignments or capacity violations.
-- PostgreSQL 16 HTTP simulator: 300 orders, 100 riders, all delivered in 29.72 seconds, no observed double assignments or capacity violations (PostGIS disabled for this local run).
+## 8. Performance and verification, version 3.0
 
-The actual Neon PostGIS spatial query, Render deployment and live Gemini call still need verification using your own accounts. These are local development results, not a production load guarantee or official evaluation score.
+PostgreSQL executes order creation, payment, successful status transitions and offer acceptance in a single database call each on the normal path. See `app/pg_actions.py`. The READY update and job insert use the same SQL statement. Payment records are unique by event ID. The accept function locks the order and rider before examining expiry, capacity and assignment. Invalid transitions still use the detailed checks in `orders.py`. The database role needs permission to create functions in the application schema. No database reset is required.
 
-## 9. Cloud performance optimization (December 26)
+The HTTP simulator starts timing before creating the test actors, stops at the specified deadline and reports counts, connection retries and per-route p95 latency in milliseconds. It schedules five-second GPS pings independently of order actions. It limits simultaneous offer polls to seven, with roughly two seconds between polls per rider. All 300 orders use the public endpoints including signed payment and both restaurant and rider transitions. The two-second delivery delay remains. Results count only this run's IDs. Prior abandoned orders can still compete for slots. Use an isolated test database or a separate pickup area outside the dispatch radius for repeatable tests. The options `--lat 17.85 --lng 78.5` change the entire simulated area for this run without changing the workload.
 
-The revised dispatch worker calls a single PostgreSQL function instead of issuing many individual queries across the network. The function runs atomically and retains order-then-rider locking. No API paths, test hook schemas, offer expiry or capacity rules changed. Bulk actor creation now inserts up to 100 rows per SQL statement. Single-statement PostgreSQL queries use autocommit; multi-step writes still explicitly use a transaction.
+Confirm `/health` reports version 3.0 and database postgresql. Keep PostGIS enabled on Neon. Use four dispatch workers for the benchmark. Run this on the updated client after deployment.
 
-Local verification: all five SQLite and all five PostgreSQL integration tests passed. The revised local PostgreSQL simulator delivered 300 orders with 100 riders in 20.61 seconds, with no observed double assignment or capacity violations (previous local run: 29.72 seconds). PostGIS was disabled only in local PostgreSQL testing because the extension was unavailable; keep it enabled in deployment and verify the cloud spatial path and full simulator on Render. Cloud timings depend on network and service limits.
+```powershell
+python scripts/simulator.py --url https://YOUR-SERVICE.onrender.com --orders 300 --riders 100 --timeout 120 --lat 17.85 --lng 78.5
+```
+
+Development results on local PostgreSQL 16 with PostGIS disabled, four workers and the Haversine fallback. Seven integration tests passed on each of SQLite and PostgreSQL. The 300-order, 100-rider simulation took 12.37 seconds locally. A separate run with 150 ms of artificial wait per SQL execution through the adapter and 120 ms per HTTP request took 39.08 seconds. Both completed 300 deliveries with no observed double assignment or capacity violations. A forced 1-second timeout failed as expected. The artificial delays were applied in an external test harness. These runs do not verify actual cloud performance, the PostGIS path or the organizer's simulator.

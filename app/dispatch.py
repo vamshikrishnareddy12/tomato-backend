@@ -128,6 +128,14 @@ def list_offers(actor,rider_id):
 
 def accept(actor,rider_id,offer_id):
     rider_self(actor,rider_id)
+    if db.postgres:
+        with db.tx() as c:
+            row=c.one("SELECT tomato_accept(?,?,?) AS result",
+                      (rider_id,offer_id,config.OFFLINE_SECONDS))["result"]
+        if "error" in row:
+            code=row["error"]
+            raise APIError(404 if code=="OFFER_NOT_FOUND" else 409,code,code.replace("_"," ").capitalize())
+        return public(row)
     with db.tx(write=True) as c:
         offer = c.one("SELECT * FROM offers WHERE id=? AND rider_id=?",(offer_id,rider_id))
         if not offer:

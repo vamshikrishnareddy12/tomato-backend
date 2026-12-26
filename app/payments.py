@@ -30,6 +30,13 @@ def process(raw,signature):
         event = PaymentEvent.model_validate_json(raw)
     except ValidationError:
         raise APIError(422,"INVALID_PAYMENT","Invalid payment payload")
+    if db.postgres:
+        with db.tx() as c:
+            code=c.one("SELECT tomato_pay(?,?,?) AS result",
+                       (event.id,event.data.order_id,event.data.amount))["result"]
+        if code!="OK":
+            raise APIError(404 if code=="ORDER_NOT_FOUND" else 409,code,code.replace("_"," ").capitalize())
+        return {"received":True,"order_id":event.data.order_id,"payment_status":"PAID"}
     with db.tx(write=True) as c:
         order = get_order(c,event.data.order_id,lock=True)
         if Decimal(str(order["total"]))!=event.data.amount:

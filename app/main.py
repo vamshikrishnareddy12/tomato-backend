@@ -23,7 +23,7 @@ async def lifespan(app):
         await asyncio.gather(*tasks,return_exceptions=True)
         await asyncio.to_thread(db.close)
 
-app=FastAPI(title="Tomato Delivery API",version="1.0.0",lifespan=lifespan)
+app=FastAPI(title="Tomato Delivery API",version="3.0",lifespan=lifespan)
 install(app)
 
 @app.get("/")
@@ -34,7 +34,7 @@ def root():
 def health():
     with db.tx() as c:
         c.one("SELECT 1 AS ok")
-    return {"status":"ok"}
+    return {"status":"ok","version":"3.0","database":"postgresql" if db.postgres else "sqlite"}
 
 @app.post("/api/auth/register",status_code=201)
 def register(body:Register):

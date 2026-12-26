@@ -206,3 +206,33 @@ def test_gemini_tool_grounding(client,monkeypatch):
     assert result.json()["status"]=="PLACED" and result.json()["delay_reason"]=="PAYMENT_PENDING"
     assert client.post("/api/support/ask",headers=headers(a["customers"][1]),
                        json={"order_id":oid,"question":"Where is my order?"}).status_code==403
+
+def test_payment_race_and_duplicate_ready(client):
+    a = actors(client, 1)
+    oid = order(client, a, "race-payment").json()["id"]
+    restaurant = a["restaurants"][0]
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        paid = list(ex.map(lambda i: payment(client, oid, "pay-" + str(i)), range(8)))
+    assert sorted(r.status_code for r in paid) == [200] + [409]*7
+    assert status(client, restaurant, oid, "ACCEPTED").status_code == 200
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        marked = list(ex.map(lambda _: status(client, restaurant, oid, "READY"), range(8)))
+    assert sorted(r.status_code for r in marked) == [200] + [409]*7
+    with db.tx() as c:
+        assert c.one("SELECT count(*) AS n FROM payment_events WHERE order_id=?", (oid,))["n"] == 1
+        assert c.one("SELECT count(*) AS n FROM dispatch_jobs WHERE order_id=?", (oid,))["n"] == 1
+
+def test_fallback_coordinates_and_wrong_rider(client):
+    a = actors(client, 2)
+    result = client.post("/api/orders",headers=headers(a["customers"][0],**{"Idempotency-Key":"coords"}),
+                         json={"restaurant_id":a["restaurants"][0]["id"],"total":12.50})
+    assert result.status_code == 201, result.text
+    assert abs(result.json()["pickup_lat"]-17.4) < .004
+    oid = ready(client,a,"wrong-rider")
+    def find_offer():
+        return next(((r, o) for r in a["riders"] for o in offers(client,r) if o["order_id"]==oid), None)
+    rider, offer = wait_until(find_offer)
+    other = next(r for r in a["riders"] if r!=rider)
+    assert accept(client, other, offer).status_code == 404
+    assert status(client, a["customers"][0], oid, "CANCELLED").status_code == 200
+    assert accept(client,rider,offer).status_code == 409
