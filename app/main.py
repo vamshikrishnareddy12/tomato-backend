@@ -60,25 +60,36 @@ def login(body:Login):
         raise APIError(401,"INVALID_CREDENTIALS","Incorrect email or password")
     return {"id":actor["id"],"role":actor["role"],"token":token(actor)}
 
+def insert_rows(c, table, columns, rows):
+    """Multi-row insert, chunked to stay under SQLite's parameter limits."""
+    for start in range(0, len(rows), 100):
+        chunk = rows[start:start+100]
+        placeholders = ",".join("(" + ",".join("?" for _ in columns) + ")" for _ in chunk)
+        args = tuple(value for row in chunk for value in row)
+        c.execute(f"INSERT INTO {table}({','.join(columns)}) VALUES {placeholders}", args)
+
 @app.post("/api/eval/actors")
 def eval_actors(body:ActorBatch):
     if not config.EVAL_ENABLED:
         raise APIError(404,"NOT_FOUND","Evaluation hooks disabled")
     result={"riders":[],"restaurants":[],"customers":[]}
+    actor_rows, location_rows = [], []
+    now = time.time()
+    for role,n in [("rider",body.riders),("restaurant",body.restaurants),("customer",body.customers)]:
+        for i in range(n):
+            actor={"id":new_id(),"role":role}
+            lat=max(-90,min(90,body.near.lat+random.uniform(-.003,.003)))
+            lng=max(-180,min(180,body.near.lng+random.uniform(-.003,.003)))
+            cap=body.rider_capacity if role=="rider" else 0
+            actor_rows.append((actor["id"],role,f"Eval {role} {i+1}",cap,lat,lng))
+            entry={"id":actor["id"],"token":token(actor)}
+            if role=="rider":
+                entry["capacity"]=cap
+                location_rows.append((actor["id"],lat,lng,now))
+            result[role+"s"].append(entry)
     with db.tx(write=True) as c:
-        for role,n in [("rider",body.riders),("restaurant",body.restaurants),("customer",body.customers)]:
-            for i in range(n):
-                actor={"id":new_id(),"role":role}
-                lat=max(-90,min(90,body.near.lat+random.uniform(-.003,.003)))
-                lng=max(-180,min(180,body.near.lng+random.uniform(-.003,.003)))
-                cap=body.rider_capacity if role=="rider" else 0
-                c.execute("INSERT INTO actors(id,role,name,capacity,lat,lng) VALUES(?,?,?,?,?,?)",
-                          (actor["id"],role,f"Eval {role} {i+1}",cap,lat,lng))
-                entry={"id":actor["id"],"token":token(actor)}
-                if role=="rider":
-                    entry["capacity"]=cap
-                    c.execute("INSERT INTO rider_locations(rider_id,lat,lng,last_seen) VALUES(?,?,?,?)",(actor["id"],lat,lng,time.time()))
-                result[role+"s"].append(entry)
+        insert_rows(c,"actors",("id","role","name","capacity","lat","lng"),actor_rows)
+        insert_rows(c,"rider_locations",("rider_id","lat","lng","last_seen"),location_rows)
     return result
 
 @app.post("/api/orders",status_code=201)

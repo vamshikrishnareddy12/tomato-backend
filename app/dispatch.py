@@ -20,16 +20,17 @@ def distance_km(a, b, x, y):
 def location(actor, rider_id, point):
     rider_self(actor, rider_id)
     now = time.time()
-    with db.tx(write=True) as c:
+    with db.tx() as c:
         c.execute("""INSERT INTO rider_locations(rider_id,lat,lng,last_seen) VALUES(?,?,?,?)
         ON CONFLICT(rider_id) DO UPDATE SET lat=excluded.lat,lng=excluded.lng,last_seen=excluded.last_seen
         WHERE excluded.last_seen >= rider_locations.last_seen""", (rider_id,point.lat,point.lng,now))
     return {"rider_id":rider_id,"lat":point.lat,"lng":point.lng,"last_seen":now}
 
 def load(c, rider_id, now):
-    assigned = c.one("SELECT COUNT(*) AS n FROM orders WHERE rider_id=? AND status IN ('READY','PICKED_UP')", (rider_id,))["n"]
-    reserved = c.one("SELECT COUNT(*) AS n FROM offers WHERE rider_id=? AND status='PENDING' AND expires_at>?", (rider_id,now))["n"]
-    return assigned + reserved
+    return c.one("""SELECT
+        (SELECT COUNT(*) FROM orders WHERE rider_id=? AND status IN ('READY','PICKED_UP')) +
+        (SELECT COUNT(*) FROM offers WHERE rider_id=? AND status='PENDING' AND expires_at>?) AS n""",
+        (rider_id,rider_id,now))["n"]
 
 def nearest(c, order, now):
     # GEO index and radius query in production; Haversine only for SQLite local demo.
@@ -52,6 +53,11 @@ def nearest(c, order, now):
     return sorted((r for r in rows if r["distance"]<=config.RADIUS_KM), key=lambda r:(r["distance"],r["rider_id"]))
 
 def run_one():
+    if db.postgres:
+        # All locks, spatial filtering and offer writing run in one database statement.
+        with db.tx() as c:
+            return c.one("SELECT tomato_dispatch_one(?,?,?,?) AS worked",
+                (new_id(),config.RADIUS_KM*1000,config.OFFLINE_SECONDS,config.OFFER_SECONDS))["worked"]
     now = time.time()
     with db.tx(write=True) as c:
         jobs = c.all("SELECT order_id FROM dispatch_jobs WHERE available_at<=? ORDER BY available_at,order_id LIMIT 32", (now,))
@@ -142,7 +148,7 @@ def accept(actor,rider_id,offer_id):
         # The pending offer already counts as one reservation; converting it cannot exceed capacity.
         if load(c,rider_id,now)>rider["capacity"]:
             raise APIError(409,"CAPACITY_EXCEEDED","Rider has no capacity")
-        c.execute("UPDATE orders SET rider_id=?,assigned_at=?,updated_at=? WHERE id=?",(rider_id,now,now,order["id"]))
+        updated = c.one("UPDATE orders SET rider_id=?,assigned_at=?,updated_at=? WHERE id=? RETURNING *",(rider_id,now,now,order["id"]))
         c.execute("UPDATE offers SET status='ACCEPTED' WHERE id=?",(offer_id,))
         c.execute("DELETE FROM dispatch_jobs WHERE order_id=?",(order["id"],))
-        return public(get_order(c,order["id"]))
+        return public(updated)

@@ -57,7 +57,7 @@ class DB:
             from psycopg.rows import dict_row
             from psycopg_pool import ConnectionPool
             self.pool = ConnectionPool(url, min_size=1, max_size=15,
-                                       kwargs={"row_factory": dict_row}, open=False)
+                                       kwargs={"row_factory": dict_row, "autocommit": True}, open=False)
         else:
             self.path = url.removeprefix("sqlite:///")
 
@@ -76,6 +76,9 @@ class DB:
             if self.postgres and config.POSTGIS_ENABLED:
                 c.execute("""CREATE INDEX IF NOT EXISTS locations_geo ON rider_locations
                     USING GIST ((ST_SetSRID(ST_MakePoint(lng, lat),4326)::geography))""")
+            if self.postgres:
+                from .pg_dispatch import install
+                install(c, config.POSTGIS_ENABLED)
 
     def close(self):
         if self.pool:
@@ -85,7 +88,10 @@ class DB:
     def tx(self, write=False):
         if self.postgres:
             with self.pool.connection() as conn:
-                with conn.transaction():
+                if write:
+                    with conn.transaction():
+                        yield Session(conn, True)
+                else:
                     yield Session(conn, True)
         else:
             conn = sqlite3.connect(self.path, timeout=15)

@@ -4,6 +4,7 @@ import os
 import time
 import uuid
 import jwt
+from functools import lru_cache
 from fastapi import Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from . import config
@@ -30,6 +31,12 @@ def token(actor):
     return jwt.encode({"sub": actor["id"], "role": actor["role"], "iat": now,
                        "exp": now + 86400}, config.JWT_SECRET, algorithm="HS256")
 
+# Bounded, short-lived cache: JWT signature and expiry are still checked per request.
+@lru_cache(maxsize=4096)
+def find_actor(actor_id, time_bucket):
+    with db.tx() as c:
+        return c.one("SELECT id,role,capacity,lat,lng FROM actors WHERE id=?", (actor_id,))
+
 def current_actor(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
     if not credentials:
         raise APIError(401, "UNAUTHENTICATED", "Bearer token required")
@@ -38,8 +45,7 @@ def current_actor(credentials: HTTPAuthorizationCredentials | None = Depends(bea
                             options={"require": ["sub", "role", "exp"]})
     except jwt.PyJWTError:
         raise APIError(401, "INVALID_TOKEN", "Invalid or expired token")
-    with db.tx() as c:
-        actor = c.one("SELECT * FROM actors WHERE id=?", (claims["sub"],))
+    actor = find_actor(claims["sub"], int(time.time() // 30))
     if not actor or actor["role"] != claims["role"]:
         raise APIError(401, "INVALID_TOKEN", "Unknown actor")
     return actor

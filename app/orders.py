@@ -43,13 +43,13 @@ def create(actor, body, key):
             if None in (*pickup, *dropoff):
                 raise APIError(422, "LOCATION_REQUIRED", "Pickup and dropoff coordinates are required")
             now = time.time()
-            result = c.execute("""INSERT INTO orders(id,customer_id,restaurant_id,status,total,items,
+            inserted = c.one("""INSERT INTO orders(id,customer_id,restaurant_id,status,total,items,
                 pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,idem_key,request_hash,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(customer_id,idem_key) DO NOTHING""",
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(customer_id,idem_key) DO NOTHING RETURNING *""",
                 (new_id(),actor["id"],body.restaurant_id,"PLACED",str(body.total),
                  json.dumps([i.model_dump(mode="json") for i in body.items]),*pickup,*dropoff,key,digest,now,now))
-            created = result.rowcount == 1
-            existing = c.one("SELECT * FROM orders WHERE customer_id=? AND idem_key=?", (actor["id"],key))
+            created = inserted is not None
+            existing = inserted or c.one("SELECT * FROM orders WHERE customer_id=? AND idem_key=?", (actor["id"],key))
         else:
             created = False
         if existing["request_hash"] != digest:
@@ -79,12 +79,13 @@ def update(actor, order_id, desired):
                 if not order["rider_id"]:
                     raise APIError(409, "RIDER_REQUIRED", "Order must have an assigned rider")
         now = time.time()
-        c.execute("UPDATE orders SET status=?, updated_at=? WHERE id=?", (desired, now, order_id))
+        updated = c.one("""UPDATE orders SET status=?,updated_at=?,
+            ready_at=CASE WHEN ?='READY' THEN ? ELSE ready_at END WHERE id=? RETURNING *""",
+            (desired,now,desired,now,order_id))
         if desired == "READY":
-            c.execute("UPDATE orders SET ready_at=? WHERE id=?", (now, order_id))
             # Transactional outbox: the READY state and queue job commit together.
             c.execute("INSERT INTO dispatch_jobs(order_id,available_at) VALUES(?,?) ON CONFLICT(order_id) DO NOTHING", (order_id,now))
-        return public(get_order(c, order_id))
+        return public(updated)
 
 def read(actor, order_id):
     with db.tx() as c:
